@@ -8,7 +8,7 @@ import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
-import org.firstinspires.ftc.teamcode.teleop.Princeton;
+import org.firstinspires.ftc.teamcode.teleOp.Princeton;
 
 @Autonomous(name = "wAuto")
 public class wAuto extends LinearOpMode {
