@@ -1,6 +1,9 @@
 package org.firstinspires.ftc.teamcode.teleOp;
 
+import static org.firstinspires.ftc.teamcode.pedroPathing.Tuning.follower;
+
 import com.bylazar.configurables.annotations.Configurable;
+import com.pedropathing.geometry.Pose;
 import com.qualcomm.hardware.limelightvision.LLResult;
 import com.qualcomm.hardware.limelightvision.Limelight3A;
 import com.qualcomm.hardware.rev.RevHubOrientationOnRobot;
@@ -70,7 +73,9 @@ public class Princeton extends LinearOpMode {
         boolean axonMoving = false;
         telemetry.addData("Status", "Initialized");
         telemetry.update();
-
+        follower.setStartingPose(
+                Farmingdale.startingPose == null ? new Pose() : Farmingdale.startingPose
+        );
 
         waitForStart();
         runtime.reset();
