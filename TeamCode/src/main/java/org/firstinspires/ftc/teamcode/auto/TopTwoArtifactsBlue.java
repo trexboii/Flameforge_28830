@@ -25,57 +25,112 @@ public class TopTwoArtifactsBlue extends OpMode {
     private Timer pathTimer;
     private Timer opModeTimer;
     private Timer shotTimer;
-    private DcMotor shooter = null;
+    private DcMotorEx shooter,shooter2 = null;
     private Servo kicker = null;
+    private DcMotorEx turret = null;
     private ElapsedTime axonTime = new ElapsedTime();
-    public static double axonStart = 0.1;
-    public static double axonEnd = 0.35;
+    public static double axonStart = 0.5;
+    public static double axonEnd = 0.75;
     private enum AxonState { IDLE,MOVING_TO_END, WAITING_TO_RETURN}
     private AxonState axonState = AxonState.IDLE;
     private DcMotor intake = null;
     private int ballsRemaining = 3;
     //listed in seconds
-    static private double DELAY_BETWEEN_SHOTS=3;
+    static private double DELAY_BETWEEN_SHOTS=1.3;
     static private double KICK_TIME = 0.25;
 
-
+    private final ElapsedTime PIDTimer = new ElapsedTime();
+    private final ElapsedTime ShooterPIDTimer = new ElapsedTime();
+    public static double kPs = 0.0001;
+    public static double kDs = 0;
+    public static double kFs = 0.00021;
+    public double lastErrorRPM = 0;
+    public static double targetRPM = 3000;
+    double currentRPM=0;
     public enum PathState{
         START_POSITION_SHOOT_POSITION,
-        SHOOT_PRELOAD,
+        SHOOT_PRELOADS,
         SHOOT_POS_PREPARE_TOP,
         PREPARE_TOP_PICKUP_TOP,
         PICKUP_TOP_SHOOT_POS,
-        SHOOT_POS_END_POS
+        SHOOT_TOP,
+        SHOOT_POS_PREPARE_SECOND,
+        PREPARE_SECOND_PICKUP_SECOND,
+        PICKUP_SECOND_PREPARE_SECOND,
+        PREPARE_SECOND_FINAL_SHOT_POS,
+        SHOOT_SECOND,
+        SHOOT_POS_END_POS,
 
     }
     PathState  pathState;
-    private final Pose startPose = new Pose(21.03797468354438,122.46835443037975,Math.toRadians(138));
-    private final Pose shootPose = new Pose(44.420523138833,97.841046277666,Math.toRadians(138));
-    private final Pose prepareTop = new Pose(42, 84,Math.toRadians(180));
-    private final Pose pickupTop = new Pose(15,84, Math.toRadians(180));
-    private final Pose endPose = new Pose(44, 120,Math.toRadians(90));
+    private final Pose startPose = new Pose(21.03797468354438,122.46835443037975,Math.toRadians(136));
+    private final Pose shootPose = new Pose(50.70422535211267,92.52899676540257,Math.toRadians(136));
+    private final Pose prepareTop = new Pose(42, 83.5,Math.toRadians(180));
+    private final Pose pickupTop = new Pose(16,83.5, Math.toRadians(180));
+    private final Pose prepareSecond = new Pose(59.31645569620253,59,Math.toRadians(180));
+    private final Pose pickupSecond = new Pose(8.886075949367092,59,Math.toRadians(180));
+    private final Pose finalShot = new Pose(50.70422535211267,92.52899676540257,Math.toRadians(145));
+    private final Pose endPose = new Pose(42.4, 35.46277665995975,Math.toRadians(180));
+
+    //path slowing constraints
 
     private PathChain driveStartPosShootPos, driveShootPosPreparePos,
-            drivePreparePosPickupPos, drivePickupPosShootPos, driveShootPosEndPos;
+            drivePreparePosPickupPos, drivePickupPosShootPos,
+            driveShootPosPrepareSecondPos, drivePrepareSecondPickupSecondPos,drivePickupSecondPrepareSecond,
+            drivePrepareSecondPosFinalShotPos, driveShootPosEndPos;
 
+    //path velocity constraints
 
     public void buildPaths(){
         //coordinates for starting pose > ending pose
         driveStartPosShootPos = follower.pathBuilder()
                 .addPath(new BezierLine(startPose,shootPose))
                 .setLinearHeadingInterpolation(startPose.getHeading(),shootPose.getHeading(),0.9)
+                .setGlobalDeceleration()
+                .setBrakingStrength(1.2)
+                .setBrakingStart(0.65)
                 .build();
         driveShootPosPreparePos = follower.pathBuilder()
                 .addPath(new BezierLine(shootPose,prepareTop))
-                .setLinearHeadingInterpolation(shootPose.getHeading(),prepareTop.getHeading())
+                .setLinearHeadingInterpolation(shootPose.getHeading(),prepareTop.getHeading(),0.6)
+                .setGlobalDeceleration()
+                .setBrakingStrength(1)
+                .setBrakingStart(0.75)
                 .build();
         drivePreparePosPickupPos = follower.pathBuilder()
                 .addPath(new BezierLine(prepareTop,pickupTop))
                 .setLinearHeadingInterpolation(prepareTop.getHeading(),pickupTop.getHeading())
+                .setVelocityConstraint(25)
                 .build();
         drivePickupPosShootPos = follower.pathBuilder()
                 .addPath(new BezierLine(pickupTop,shootPose))
                 .setLinearHeadingInterpolation(pickupTop.getHeading(),shootPose.getHeading())
+                .setGlobalDeceleration()
+                .setBrakingStrength(1.2)
+                .setBrakingStart(0.65)
+                .build();
+        driveShootPosPrepareSecondPos = follower.pathBuilder()
+                .addPath(new BezierLine(shootPose,prepareSecond))
+                .setLinearHeadingInterpolation(shootPose.getHeading(),prepareSecond.getHeading())
+                .setGlobalDeceleration()
+                .setBrakingStrength(1.2)
+                .setBrakingStart(0.65)
+                .build();
+        drivePrepareSecondPickupSecondPos = follower.pathBuilder()
+                .addPath(new BezierLine(prepareSecond,pickupSecond))
+                .setLinearHeadingInterpolation(prepareSecond.getHeading(),pickupSecond.getHeading())
+                .setVelocityConstraint(25)
+                .build();
+        drivePickupSecondPrepareSecond = follower.pathBuilder()
+                .addPath(new BezierLine(pickupSecond,prepareSecond))
+                .setLinearHeadingInterpolation(pickupSecond.getHeading(),prepareSecond.getHeading())
+                .build();
+        drivePrepareSecondPosFinalShotPos = follower.pathBuilder()
+                .addPath(new BezierLine(prepareSecond,finalShot))
+                .setLinearHeadingInterpolation(prepareSecond.getHeading(),finalShot.getHeading())
+                .setGlobalDeceleration()
+                .setBrakingStrength(1.2)
+                .setBrakingStart(0.65)
                 .build();
         driveShootPosEndPos = follower.pathBuilder()
                 .addPath(new BezierLine(shootPose,endPose))
@@ -89,35 +144,14 @@ public class TopTwoArtifactsBlue extends OpMode {
             case START_POSITION_SHOOT_POSITION:
                 if (!follower.isBusy()) {
                     follower.followPath(driveStartPosShootPos, true);
-                    setPathState(PathState.SHOOT_PRELOAD);
+                    setPathState(PathState.SHOOT_PRELOADS);
                 }
                 break;
-            case SHOOT_PRELOAD:
+            case SHOOT_PRELOADS:
                 //might want to eventually start the flywheel spinning
                 //then add timer before kicking
-                if (pathTimer.getElapsedTimeSeconds() < 0.1) {
-                    shooter.setPower(0.9);
-                }
-                if (!follower.isBusy()){
-                    //shoot with kicker thingy
-                    if (ballsRemaining > 0) {
-                        if (axonState == AxonState.IDLE) {
-                            if (shotTimer.getElapsedTimeSeconds() > DELAY_BETWEEN_SHOTS) {
-                                intake.setPower(0);
-                                shotTimer.resetTimer();
-                                axonTime.reset();
-                                axonState = AxonState.MOVING_TO_END;
-                            } else {
-                                intake.setPower(0.9);
-                            }
-                        } else {
-                            intake.setPower(0);
-                        }
-                    }
-                    else {
-                        follower.followPath(driveShootPosPreparePos, true);
-                        setPathState(PathState.SHOOT_POS_PREPARE_TOP);
-                    }
+                if (!follower.isBusy() && pathTimer.getElapsedTimeSeconds()>1){
+                    runShootingSequence(driveShootPosPreparePos,PathState.SHOOT_POS_PREPARE_TOP);
                 }
                 break;
             case SHOOT_POS_PREPARE_TOP:
@@ -129,7 +163,6 @@ public class TopTwoArtifactsBlue extends OpMode {
                 break;
             case PREPARE_TOP_PICKUP_TOP:
                 if(!follower.isBusy()){
-                    intake.setPower(0);
                     follower.followPath(drivePickupPosShootPos,true);
                     ballsRemaining=3;
                     setPathState(PathState.PICKUP_TOP_SHOOT_POS);
@@ -137,29 +170,55 @@ public class TopTwoArtifactsBlue extends OpMode {
                 break;
             case PICKUP_TOP_SHOOT_POS:
                 if (!follower.isBusy()) {
-                    if (ballsRemaining > 0) {
-                        if (axonState == AxonState.IDLE) {
-                            if (shotTimer.getElapsedTimeSeconds() > DELAY_BETWEEN_SHOTS) {
-                                intake.setPower(0);
-                                shotTimer.resetTimer();
-                                axonTime.reset();
-                                axonState = AxonState.MOVING_TO_END;
-                            } else {
-                                intake.setPower(0.9);
-                            }
-                        } else {
-                            intake.setPower(0);
-                        }
-                    } else {
-                        follower.followPath(driveShootPosEndPos, true);
-                        setPathState(PathState.SHOOT_POS_END_POS);
-                    }
+                    intake.setPower(0);
+                    setPathState(PathState.SHOOT_TOP);
                 }
                 break;
+            case SHOOT_TOP:
+                if (!follower.isBusy() && pathTimer.getElapsedTimeSeconds() > 0.4) {
+                    runShootingSequence(driveShootPosPrepareSecondPos, PathState.SHOOT_POS_PREPARE_SECOND);
+                }
+                break;
+            case SHOOT_POS_PREPARE_SECOND:
+                if(!follower.isBusy()){
+                    intake.setPower(1);
+                    follower.followPath(drivePrepareSecondPickupSecondPos,true);
+                    setPathState(PathState.PREPARE_SECOND_PICKUP_SECOND);
+                }
+                break;
+            case PREPARE_SECOND_PICKUP_SECOND:
+                if(!follower.isBusy()){
+                    follower.followPath(drivePickupSecondPrepareSecond,true);
+                    ballsRemaining=3;
+                    setPathState(PathState.PICKUP_SECOND_PREPARE_SECOND);
+                    intake.setPower(0.5);
+                }
+                break;
+            case PICKUP_SECOND_PREPARE_SECOND:
+                if(!follower.isBusy()){
+                    follower.followPath(drivePrepareSecondPosFinalShotPos,true);
+                    ballsRemaining=3;
+                    setPathState(PathState.PREPARE_SECOND_FINAL_SHOT_POS);
+                    intake.setPower(0.5);
+                }
+                break;
+            case PREPARE_SECOND_FINAL_SHOT_POS:
+                if (!follower.isBusy()) {
+                    intake.setPower(0);
+                    setPathState(PathState.SHOOT_SECOND);
+                }
+                break;
+            case SHOOT_SECOND:
+                if (!follower.isBusy() && pathTimer.getElapsedTimeSeconds() > 0.4) {
+                    runShootingSequence(driveShootPosEndPos, PathState.SHOOT_POS_END_POS);
+                }
+                break;
+
             case SHOOT_POS_END_POS:
-                if (!follower.isBusy()){
+                if (!follower.isBusy() || opModeTimer.getElapsedTimeSeconds()>= 29.9){
                     intake.setPower(0);
                     shooter.setPower(0);
+                    shooter2.setPower(0);
                     telemetry.addLine("Done all paths");
                 }
                 break;
@@ -177,27 +236,76 @@ public class TopTwoArtifactsBlue extends OpMode {
     private void updateAxon() {
         switch (axonState) {
             case IDLE:
-                // do nothing
                 break;
 
             case MOVING_TO_END:
-                kicker.setPosition(axonEnd);
-                if (axonTime.seconds() > KICK_TIME) { // kick duration
+                kicker.setPosition(axonEnd); // kick
+                if (axonTime.seconds() > KICK_TIME) {
                     axonTime.reset();
                     axonState = AxonState.WAITING_TO_RETURN;
                 }
                 break;
 
             case WAITING_TO_RETURN:
-                kicker.setPosition(axonStart);
+                kicker.setPosition(axonStart); // return kicker// still off
                 if (axonTime.seconds() > KICK_TIME) {
+                    axonTime.reset();
                     axonState = AxonState.IDLE;
-                    ballsRemaining--;
+                    ballsRemaining--;          // decrement ball count after full cycle
+                    shotTimer.resetTimer();    // start delay for next shot
                 }
                 break;
         }
     }
 
+    private void runShootingSequence(PathChain nextPath, PathState nextState) {
+
+        // If we still have balls to shoot
+        if (ballsRemaining > 0) {
+
+            // Stage ball while waiting
+            intake.setPower(0.5);
+
+            // Fire every 0.7 seconds (if kicker is idle)
+            if (axonState == AxonState.IDLE &&
+                    shotTimer.getElapsedTimeSeconds() > 0.9) {
+
+                intake.setPower(0);   // stop intake before kick
+                axonTime.reset();
+                axonState = AxonState.MOVING_TO_END;
+            }
+
+        } else {
+
+            // Done shooting
+            intake.setPower(0);
+            shooter.setPower(0);
+            shooter2.setPower(0);
+
+            follower.followPath(nextPath, true);
+            setPathState(nextState);
+        }
+    }
+
+
+
+
+    private void setShooterSpeed(double targetRPM){
+        double ticksPerRev = 28;
+        currentRPM = (shooter.getVelocity() / ticksPerRev) * 60.0;
+        double Serror = targetRPM - currentRPM;
+        if (ShooterPIDTimer.seconds()>0.01) {
+
+
+            double Sd = (Serror - lastErrorRPM) / ShooterPIDTimer.seconds();
+            double shooterpower = kPs * Serror + kDs * Sd + kFs*targetRPM;
+            shooterpower = Math.max(-1.0, Math.min(1.0, shooterpower));
+            shooter.setPower(shooterpower);
+            shooter2.setPower(shooterpower);
+            lastErrorRPM = Serror;
+            ShooterPIDTimer.reset();
+        }
+    }
 
     @Override
     public void init(){
@@ -209,10 +317,12 @@ public class TopTwoArtifactsBlue extends OpMode {
         //add in mechanical stuff like kicker
         follower.setPose(startPose);
         intake = hardwareMap.get(DcMotor.class,"intake");
-        intake.setDirection(DcMotor.Direction.REVERSE);
         kicker = hardwareMap.get(Servo.class,"kicker");
         shooter = hardwareMap.get(DcMotorEx.class,"shooter");
+        shooter2 = hardwareMap.get(DcMotorEx.class,"shooter2");
+        turret = hardwareMap.get(DcMotorEx.class,"turret");
         shooter.setDirection(DcMotorEx.Direction.REVERSE);
+        turret.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
         buildPaths();
         kicker.setPosition(axonStart);
     }
@@ -221,18 +331,23 @@ public class TopTwoArtifactsBlue extends OpMode {
         shotTimer.resetTimer();
         pathTimer.resetTimer();
         setPathState(pathState);
+        ShooterPIDTimer.reset();
+        turret.setPower(0);
     }
     public void loop(){
         updateAxon();
         follower.update();
         statePathUpdate();
         Farmingdale.startingPose = follower.getPose();
+        setShooterSpeed(targetRPM);
+
 
 
         telemetry.addData("path state", pathState.toString());
         telemetry.addData("x",follower.getPose().getX());
         telemetry.addData("y",follower.getPose().getY());
         telemetry.addData("heading",follower.getPose().getHeading());
+        telemetry.addData("RPM",currentRPM);
         telemetry.addData("path time",pathTimer.getElapsedTimeSeconds());
     }
 }

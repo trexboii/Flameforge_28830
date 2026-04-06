@@ -12,9 +12,9 @@ import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.IMU;
 import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.util.ElapsedTime;
+import com.bylazar.telemetry.PanelsTelemetry;
+import com.bylazar.telemetry.TelemetryManager;
 
-import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
-import org.firstinspires.ftc.robotcore.external.navigation.YawPitchRollAngles;
 import org.firstinspires.ftc.teamcode.pedroPathing.Constants;
 
 @TeleOp(name="TwoOpFarmingdale", group="Linear OpMode")
@@ -24,7 +24,7 @@ public class TwoOpFarmingdale extends LinearOpMode {
     private DcMotor frontLeftDrive, frontRightDrive, backLeftDrive, backRightDrive;
     private DcMotor intake;
     private DcMotor turret;
-    private DcMotorEx shooter;
+    private DcMotorEx shooter, shooter2;
     private Servo kicker, hood;
     private IMU imu;
 
@@ -34,14 +34,21 @@ public class TwoOpFarmingdale extends LinearOpMode {
     // timers
     private final ElapsedTime axonTime = new ElapsedTime();
     private ElapsedTime timeSinceLastShot = new ElapsedTime();
+    private final ElapsedTime PIDTimer = new ElapsedTime();
+    private final ElapsedTime ShooterPIDTimer = new ElapsedTime();
+    private final ElapsedTime elapsedTime = new ElapsedTime();
+    private final ElapsedTime motorRecoveryTime = new ElapsedTime();
+
+    private double shotTime = 0.00;
+
     //in seconds
-    static private double TIME_BETWEEN_SHOTS = 0.8;
+    static private double TIME_BETWEEN_SHOTS = 0.5;
     // safety: maximum time to run intake staging to avoid motor burnout on jams
     static private double MAX_FEED_TIME = 1.0;
 
     // axon (kicker)
-    public static double axonStart = 0.1;
-    public static double axonEnd = 0.35;
+    public static double axonStart = 0.5;
+    public static double axonEnd = 0.75;
     private enum AxonState { IDLE, MOVING_TO_END, WAITING_TO_RETURN }
     private AxonState axonState = AxonState.IDLE;
 
@@ -49,8 +56,8 @@ public class TwoOpFarmingdale extends LinearOpMode {
     private int ballsRemaining = 0;
 
     // turret + target
-    public static double targetX = 12.0;   // field coords (inches)
-    public static double targetY = 138.0;
+    public static double targetX = 8.8;   // field coords (inches)
+    public static double targetY = 144.0;
 
     // turret mechanical constants (use yours)
     public final double TURRET_TEETH = 110.0;
@@ -67,22 +74,36 @@ public class TwoOpFarmingdale extends LinearOpMode {
     public final int TURRET_LIMIT = (int)(TICKS_PER_TURRET_ROTATION / 2.0);
 
     // hysteresis/dead-zone configuration (degrees)
-    public final double DEAD_ZONE_START_DEG = 0.0;
-    public final double DEAD_ZONE_END_DEG = 220.0;
-    public final double HYSTERESIS_FRAC = 0.35; // fraction of dead zone to use for switching thresholds
-
-    // calculated thresholds (ticks in normalized circle)
-    private final int SWITCH_TO_BACK_TICKS = (int)(((DEAD_ZONE_END_DEG * (1.0 - HYSTERESIS_FRAC)) / 360.0) * TICKS_PER_TURRET_ROTATION);
-    private final int SWITCH_TO_FRONT_TICKS = (int)(((DEAD_ZONE_END_DEG * HYSTERESIS_FRAC) / 360.0) * TICKS_PER_TURRET_ROTATION);
-
-    private enum TurretSide { FRONT, BACK }
-    private TurretSide turretSide = TurretSide.FRONT;
+    public final int DEAD_ZONE_START = 250;
+    public final int DEAD_ZONE_END = 420;
+    public double distanceToTarget;
+    private double turretAngleRad;
+    private enum TurretSide { AIMING, HOLD_FRONT, HOLD_BACK}
+    private TurretSide turretSide = TurretSide.AIMING;
+    private TelemetryManager panelsTelemetry = PanelsTelemetry.INSTANCE.getTelemetry();
 
     private boolean turretAuto = false;
     private boolean shooterOn = false;
+    private boolean hasRumbled = false;
+    private boolean timeShot = false;
+    private boolean firstShot = false;
+
 
     // starting pose saved by auto (auto should set TwoOpFarmingdale.startingPose = follower.getPose())
     public static Pose startingPose = null;
+    public static double kP = 0.005;
+    public static double kD = 0;
+    public static double kF = 0.075;
+    public static double kPs = 0.0001;
+    public static double kDs = 0;
+    public static double kFs = 0.000213;
+    public double lastError = 0;
+    public double lastErrorRPM = 0;
+    public static double targetRPM = 3500;
+    private double filteredTargetTicks = 0;
+    private double dx;
+    private double dy;
+
 
     @Override
     public void runOpMode() {
@@ -96,6 +117,8 @@ public class TwoOpFarmingdale extends LinearOpMode {
 
         turret = hardwareMap.get(DcMotor.class, "turret");
         shooter = hardwareMap.get(DcMotorEx.class, "shooter");
+        shooter2 = hardwareMap.get(DcMotorEx.class, "shooter2");
+
 
         kicker = hardwareMap.get(Servo.class, "kicker");
         hood   = hardwareMap.get(Servo.class, "hood");
@@ -103,18 +126,19 @@ public class TwoOpFarmingdale extends LinearOpMode {
         imu = hardwareMap.get(IMU.class, "imu");
 
         // directions - use your original settings
-        frontLeftDrive.setDirection(DcMotor.Direction.REVERSE);
-        backLeftDrive.setDirection(DcMotor.Direction.REVERSE);
-        frontRightDrive.setDirection(DcMotor.Direction.FORWARD);
-        backRightDrive.setDirection(DcMotor.Direction.FORWARD);
+        frontLeftDrive.setDirection(DcMotor.Direction.FORWARD);
+        backLeftDrive.setDirection(DcMotor.Direction.FORWARD);
+        frontRightDrive.setDirection(DcMotor.Direction.REVERSE);
+        backRightDrive.setDirection(DcMotor.Direction.REVERSE);
 
-        intake.setDirection(DcMotor.Direction.REVERSE);
-        turret.setDirection(DcMotorSimple.Direction.REVERSE);
+        intake.setDirection(DcMotor.Direction.FORWARD);
+        turret.setDirection(DcMotorSimple.Direction.FORWARD);
         shooter.setDirection(DcMotorSimple.Direction.REVERSE);
 
         // turret encoder mode (do not reset during teleop toggles)
         turret.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
         turret.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+        turret.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
 
         // IMU init
         RevHubOrientationOnRobot revHubOrientationOnRobot =
@@ -126,7 +150,7 @@ public class TwoOpFarmingdale extends LinearOpMode {
         follower = Constants.createFollower(hardwareMap);
         // if auto saved a pose, use it; otherwise start at origin
         if (startingPose != null) follower.setStartingPose(startingPose);
-        else follower.setStartingPose(new Pose());
+        else follower.setStartingPose(new Pose(20.861167002012074,122.26961770623743,Math.toRadians(136)));
         follower.startTeleopDrive(); // allow teleop to update pose via follower
 
         telemetry.addData("Status", "Initialized");
@@ -134,8 +158,10 @@ public class TwoOpFarmingdale extends LinearOpMode {
 
         waitForStart();
         imu.resetYaw();
-        turret.setPower(0.8);
-        hood.setPosition(0.5);
+        turret.setPower(0);
+        hood.setPosition(0.4);
+        elapsedTime.reset();
+        kicker.setPosition(0.5);
 
         // main loop
         while (opModeIsActive()) {
@@ -169,95 +195,82 @@ public class TwoOpFarmingdale extends LinearOpMode {
             backRightDrive.setPower(backRightPower);
 
             // ---------------- OPERATOR (gamepad2) ----------------
-
-            // toggle turret auto-aim (do not reset encoder here!)
             if (gamepad2.dpadDownWasPressed()) {
                 turretAuto = !turretAuto;
-                if (turretAuto) {
-                    turret.setMode(DcMotor.RunMode.RUN_TO_POSITION);
-                    turret.setPower(0.6); // keep non-zero while running to position
+            }
+            if (gamepad2.y){
+                turret.setPower(-0.3);
+            }
+            // toggle turret auto-aim (do not reset encoder here!)
+            if (turretAuto) {
+                updateTurretAuto(follower.getPose());
+            }
+            else {
+                double manual = gamepad2.right_stick_x;
+                double current = normalize(turret.getCurrentPosition());
+
+                if (Math.abs(manual) > 0.05) {
+
+                    boolean atBackLimit  = current <= DEAD_ZONE_END;
+                    boolean atFrontLimit = current >=  DEAD_ZONE_START;
+
+                    boolean pushingFurtherBack  = atBackLimit  && manual < 0;
+                    boolean pushingFurtherFront = atFrontLimit && manual > 0;
+
+                    if (pushingFurtherBack || pushingFurtherFront) {
+                        turret.setPower(0);
+                    } else {
+                        turret.setPower(0.8 * manual);
+                    }
+
                 } else {
-                    turret.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
                     turret.setPower(0);
                 }
-            }
 
-            // compute auto-aim if enabled
-            if (turretAuto) {
-                // 1) field vector to target (Pedro coordinates)
-                double dx = targetX - robotPose.getX();
-                double dy = targetY - robotPose.getY();
-                double fieldAngleToTarget = Math.atan2(dy, dx); // radians
-
-                // 2) robot-relative turret angle (radians)
-                double turretAngleRad = fieldAngleToTarget - robotPose.getHeading();
-                // keep it in continuous range (we will convert to ticks; do NOT modulo here)
-                while (turretAngleRad > Math.PI)  turretAngleRad -= 2.0 * Math.PI;
-                while (turretAngleRad < -Math.PI) turretAngleRad += 2.0 * Math.PI;
-
-                // 3) angle -> ticks (signed continuous)
-                int targetTicks = (int) Math.round(turretAngleRad / (2.0 * Math.PI) * TICKS_PER_TURRET_ROTATION);
-
-                // 4) normalized current position for decision (circular)
-                int currentNorm = normalize(turret.getCurrentPosition());
-
-                // 5) hysteresis side-switch (use normalized ticks)
-                if (turretSide == TurretSide.FRONT && currentNorm > SWITCH_TO_BACK_TICKS) {
-                    turretSide = TurretSide.BACK;
-                } else if (turretSide == TurretSide.BACK && currentNorm < SWITCH_TO_FRONT_TICKS) {
-                    turretSide = TurretSide.FRONT;
-                }
-
-                // 6) if BACK, add 180° (half rotation) in continuous tick space (do NOT normalize here)
-                if (turretSide == TurretSide.BACK) {
-                    targetTicks += (int)(TICKS_PER_TURRET_ROTATION / 2.0);
-                }
-
-                // 7) clamp to physical signed limits (safety)
-                int clamped = Math.max(-TURRET_LIMIT, Math.min(TURRET_LIMIT, targetTicks));
-
-                // 8) apply target (RUN_TO_POSITION must have non-zero power)
-                turret.setTargetPosition(clamped);
-                // ensure power is non-zero (kept at toggle time, but refresh if needed)
-                if (turret.getMode() == DcMotor.RunMode.RUN_TO_POSITION && turret.getPower() == 0) {
-                    turret.setPower(0.6);
-                }
-            } else {
-                double manual = -gamepad2.right_stick_x;
-                // manual turret control (operator)
-                if (Math.abs(manual)>0.05){
-                    turret.setPower(0.7*gamepad2.right_stick_x);
-                } else {
-                    if (turret.getMode() != DcMotor.RunMode.RUN_TO_POSITION) {
-                        turret.setPower(0);
-                    }
-                }
             }
 
             // ---------------- Intake control ----------------
             boolean autoShooting = ballsRemaining > 0;
 
             // intake (driver): RT in, LT out -- but only when NOT auto-shooting.
-            if (!autoShooting) {
-                if (gamepad1.left_trigger > 0) {
-                    intake.setPower(-gamepad1.left_trigger);
-
-                }
-                else if (gamepad2.right_trigger>0){
+            if (!autoShooting && axonState == AxonState.IDLE) {
+                if (gamepad2.right_trigger>0){
                     intake.setPower(gamepad2.right_trigger);
                 }
-                else if (gamepad1.right_trigger>0) {
-                    intake.setPower(gamepad1.right_trigger);
+                else if (gamepad1.left_trigger>0){
+
+                    intake.setPower(0.2);
                 }
-                else {
+                else if (gamepad2.left_trigger>0) {
                     intake.setPower(-gamepad2.left_trigger);
                 }
+                else {
+                    intake.setPower(gamepad1.right_trigger);
+                }
+            }
+            else if ( !autoShooting && axonState != AxonState.IDLE){
+                intake.setPower(0);
             }
             // if autoShooting, auto logic below will set intake power (staging or stopped)
 
             // shooter toggle (operator A)
-            if (gamepad2.aWasPressed()) shooterOn = !shooterOn;
-            shooter.setPower(shooterOn ? 0.9 : 0.0);
+            if (gamepad2.aWasPressed()) {
+                shooterOn = !shooterOn;
+                ShooterPIDTimer.reset();
+            }
+            double ticksPerRev = 28;
+            double ticksPerSecond = (targetRPM/60)* ticksPerRev;
+            double currentRPM = (shooter.getVelocity() / ticksPerRev) * 60.0;
+            dx = targetX - robotPose.getX();
+            dy = targetY - robotPose.getY();
+            distanceToTarget = Math.sqrt((dy*dy)+(dx*dx));
+            if (shooterOn){
+                setShooterSpeed(targetRPM,currentRPM);
+            }
+            else{
+                shooter.setPower(0);
+                shooter2.setPower(0);
+            }
 
             // hood adjust (operator B/X)
             if (gamepad2.bWasPressed()) {
@@ -266,38 +279,66 @@ public class TwoOpFarmingdale extends LinearOpMode {
             if (gamepad2.xWasPressed()) {
                 hood.setPosition(Math.max(0.0, hood.getPosition() - 0.05));
             }
+            if (gamepad2.dpadUpWasPressed()){
+                axonState=AxonState.MOVING_TO_END;
+            }
 
             // ----- Auto 3-ball sequence trigger (operator LB) -----
             // Start 3-ball auto sequence: prime timer and set counter.
             if (gamepad2.leftBumperWasPressed() && axonState == AxonState.IDLE) {
                 ballsRemaining = 3;
-                timeSinceLastShot.reset(); // start staging timer
+                firstShot = true;
             }
 
             // ----- Auto-shoot staging & feed logic (NEW) -----
             // If we are auto-shooting and kicker is IDLE, we stage the next ball by running intake
             // until TIME_BETWEEN_SHOTS has elapsed, then stop intake and fire the kicker.
             if (ballsRemaining > 0 && axonState == AxonState.IDLE) {
-                // If we recently fired, timeSinceLastShot measures time since last completed shot.
-                // While it's less than TIME_BETWEEN_SHOTS, run intake to feed/stage the next ball,
-                // but only up to MAX_FEED_TIME to avoid motor burnout on jams.
-                double stagedSeconds = timeSinceLastShot.seconds();
-                if (stagedSeconds < TIME_BETWEEN_SHOTS) {
-                    // stage ball (run intake)
-                    if (stagedSeconds < MAX_FEED_TIME) {
-                        intake.setPower(1.0);
-                    } else {
-                        // Too long staging -> stop intake and wait; will attempt again next loop.
-                        intake.setPower(0.0);
-                    }
-                } else {
-                    // TIME_BETWEEN_SHOTS has elapsed -> fire
+
+                boolean rpmReady = Math.abs(currentRPM - targetRPM) <= 100;
+
+                // FIRST SHOT: shoot immediately when RPM is ready
+                if (firstShot) {
                     intake.setPower(0.0);
-                    kicker.setPosition(axonEnd);
-                    axonTime.reset();
-                    axonState = AxonState.MOVING_TO_END;
+
+                    if (rpmReady) {
+                        kicker.setPosition(axonEnd);
+                        axonTime.reset();
+                        axonState = AxonState.MOVING_TO_END;
+
+                        firstShot = false;
+                        ballsRemaining--;
+                        timeSinceLastShot.reset();
+                    }
+
+                } else {
+                    // NORMAL STAGING BETWEEN SHOTS
+
+                    double stagedSeconds = timeSinceLastShot.seconds();
+
+                    if (stagedSeconds < TIME_BETWEEN_SHOTS) {
+
+                        if (stagedSeconds < MAX_FEED_TIME) {
+                            intake.setPower(1.0);
+                        } else {
+                            intake.setPower(0.0);
+                        }
+
+                    } else {
+                        intake.setPower(0.0);
+
+                        if (rpmReady) {
+                            kicker.setPosition(axonEnd);
+                            axonTime.reset();
+                            axonState = AxonState.MOVING_TO_END;
+
+                            ballsRemaining--;
+                            timeSinceLastShot.reset();
+                        }
+                    }
                 }
             }
+
 
             // axon / kicker (operator RB) - basic timed cycle (unchanged but extended to decrement ballsRemaining)
             if (gamepad2.rightBumperWasPressed() && axonState == AxonState.IDLE) {
@@ -305,22 +346,48 @@ public class TwoOpFarmingdale extends LinearOpMode {
                 axonTime.reset();
                 axonState = AxonState.MOVING_TO_END;
             }
-            if (axonState == AxonState.MOVING_TO_END && axonTime.milliseconds() >= 250) {
+            if (axonState == AxonState.MOVING_TO_END && axonTime.milliseconds() >= 200) {
                 kicker.setPosition(axonStart);
                 axonTime.reset();
+                motorRecoveryTime.reset();
+                timeShot = true;
                 axonState = AxonState.WAITING_TO_RETURN;
             }
-            if (axonState == AxonState.WAITING_TO_RETURN && axonTime.milliseconds() >= 250) {
+            if (axonState == AxonState.WAITING_TO_RETURN && axonTime.milliseconds() >= 200) {
                 // Completed one kick cycle.
                 // If we're in an auto 3-ball sequence, decrement and reset the inter-shot timer.
                 if (ballsRemaining > 0) {
-                    ballsRemaining--;
                     timeSinceLastShot.reset();
                 }
                 axonState = AxonState.IDLE;
             }
 
+            //shot timer
+            if(timeShot && Math.abs(targetRPM-currentRPM)<75){
+                timeShot = false;
+                shotTime = motorRecoveryTime.seconds();
+            }
+
+            //endgame rumble
+            if (elapsedTime.seconds()>100 && !hasRumbled){
+                hasRumbled = true;
+                gamepad1.rumble(1,1,1000);
+                gamepad2.rumble(1,1,1000);
+            }
+
             // telemetry
+            telemetry.addData("hood position",hood.getPosition());
+            telemetry.addData("distance from goal",distanceToTarget);
+            panelsTelemetry.addData("Target RPM",targetRPM);
+            panelsTelemetry.addData("Actual RPM",currentRPM);
+            telemetry.addData("Target RPM",targetRPM);
+            telemetry.addData("Actual RPM",currentRPM);
+            telemetry.addData("desired ticks",filteredTargetTicks);
+            telemetry.addData("Turret angle",turretAngleRad);
+            telemetry.addData("Turret Power", turret.getPower());
+            telemetry.addData("Shot Recovery Time", shotTime);
+            telemetry.addData("Calculated Shooter Motor Power",shooter.getPower());
+            telemetry.addData("kicker position",kicker.getPosition());
             telemetry.addData("pose", "%.1f, %.1f, %.2f", robotPose.getX(), robotPose.getY(), robotPose.getHeading());
             telemetry.addData("turretMode", turret.getMode());
             telemetry.addData("turretSide", turretSide);
@@ -328,18 +395,108 @@ public class TwoOpFarmingdale extends LinearOpMode {
             telemetry.addData("turretNorm", normalize(turret.getCurrentPosition()));
             telemetry.addData("turretAuto", turretAuto);
             telemetry.addData("shooterOn", shooterOn);
-            telemetry.addData("ballsRemaining", ballsRemaining);
             telemetry.addData("axonState", axonState);
-            telemetry.addData("timeSinceLastShot", "%.2f", timeSinceLastShot.seconds());
-            telemetry.addData("left stick x", gamepad2.left_stick_x);
+            telemetry.addData("right stick x", gamepad2.right_stick_x);
             telemetry.update();
+            panelsTelemetry.update();
         }
     }
 
-    // normalize encoder into [0, fullRotation)
-    private int normalize(int ticks) {
-        int full = (int)Math.round(TICKS_PER_TURRET_ROTATION);
-        int mod = ticks % full;
-        return (mod < 0) ? mod + full : mod;
+    // ---------------- Helper functions ----------------
+    // Normalize ticks to [DEAD_ZONE_START,DEAD_ZONE_END]
+    //Which is pretty much 260-0 but we have to trick it and say 260-440
+    private double normalize(double ticks) {
+        while (ticks < 0){
+            ticks += TICKS_PER_TURRET_ROTATION;
+        }
+        while (ticks >= TICKS_PER_TURRET_ROTATION){
+            ticks -= TICKS_PER_TURRET_ROTATION;
+        }
+        return ticks;
+    }
+
+    // Is desired ticks in dead zone (works across wraparound)
+    private boolean isInDeadZone(double ticks) {
+        double norm = normalize(ticks);
+
+        return norm >= DEAD_ZONE_START && norm <= DEAD_ZONE_END;
+    }
+
+    // Determine what edge to clamp to
+    private boolean endIsCloser(double ticks){
+        return Math.abs(normalize(ticks)-DEAD_ZONE_START) <
+                Math.abs(normalize(ticks)-DEAD_ZONE_END);
+    }
+
+
+
+    // ---------------- Turret Auto-Aim ----------------
+    private void updateTurretAuto(Pose robotPose) {
+        // Compute target relative to robot
+        double fieldAngle = Math.atan2(dy, dx);
+
+        // Convert to robot-relative turret angle (CW positive)
+        double desiredRad = - (fieldAngle - robotPose.getHeading());
+        double desiredTicks = desiredRad / (2.0 * Math.PI) * TICKS_PER_TURRET_ROTATION;
+
+        //determine what to do
+        if (isInDeadZone(desiredTicks)){
+            if (endIsCloser(desiredTicks)){
+                filteredTargetTicks = normalize(DEAD_ZONE_END);
+            }
+            else{
+                filteredTargetTicks = normalize(DEAD_ZONE_START);
+            }
+        }
+        else{
+            filteredTargetTicks = normalize(desiredTicks);
+        }
+
+
+        // PID control
+        calculateAndSetMotorPower(filteredTargetTicks, normalize(turret.getCurrentPosition()));
+    }
+
+
+
+    //did somebody say PID???
+    private void calculateAndSetMotorPower(double targetTicks, double currentTicks){
+
+        double error = targetTicks-currentTicks;
+
+        // Error deadband
+        if (Math.abs(error) < 5) {
+            turret.setPower(0);
+            lastError = error;
+            PIDTimer.reset();
+            return;
+        }
+
+        double power = kP * error;
+
+        // static friction compensation
+        power += Math.signum(power) * kF;
+
+        power = Math.max(-0.6, Math.min(0.6, power));
+
+        turret.setPower(power);
+
+        lastError = error;
+        PIDTimer.reset();
+    }
+
+    // PID for flywheel
+    private void setShooterSpeed(double targetRPM, double currentRPM){
+
+        double Serror = targetRPM - currentRPM;
+        if (ShooterPIDTimer.seconds()>0.01) {
+            double Sd = (Serror - lastErrorRPM) / ShooterPIDTimer.seconds();
+            double shooterpower = kPs * Serror + kDs * Sd + kFs*targetRPM;
+            shooterpower = Math.max(-1.0, Math.min(1.0, shooterpower));
+            shooter.setPower(shooterpower);
+            shooter2.setPower(shooterpower);
+            lastErrorRPM = Serror;
+            ShooterPIDTimer.reset();
+        }
     }
 }
